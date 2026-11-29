@@ -162,8 +162,12 @@ def model_list():
     # 生图模型（OpenAI 兼容 /v1/images/generations），标注 type=image 与对话模型区分。
     # 均为实测匿名免 key 上游，auto 为自动故障转移。
     for mid, note in [
-        ("auto", "自动故障转移：pollinations→FLUX-schnell→SD3→P-Image-OSS→FLUX-dev→kavel→Horde"),
-        ("pollinations", "秒回，底层 sana，画质中等"),
+        ("auto", "自动故障转移：pollinations→新模型→FLUX/SD3→P-Image→kavel→Horde，永不爆错"),
+        ("pollinations", "秒回，底层 sana，双端点互备，画质中等"),
+        ("z-image-turbo", "通义 Z-Image-Turbo 官方 Space，1024² 高清，约60秒"),
+        ("flux-3-klein", "FLUX.3 Klein 官方 Space，768² PNG，约40秒"),
+        ("flux-2-klein", "FLUX.2 Klein 4B 官方，768²，最快约8秒"),
+        ("flux-2-dev", "FLUX.2 Dev 官方，768² 高画质，ZeroGPU 排队"),
         ("flux-schnell", "FLUX.1-schnell 官方 Space，4步极速，画质好"),
         ("flux-dev", "FLUX.1-dev 官方 Space，高画质，约1-3分钟"),
         ("sd3-medium", "Stability AI 官方 SD3 Medium，画质好"),
@@ -1191,8 +1195,13 @@ IMAGE_MODEL_MAP = {
     "minimax-h3": "pimage", "h3": "pimage", "image-h3": "pimage",
     "kavel": "kavel", "kavel-image": "kavel", "image-kavel": "kavel",
     "aihorde": "horde", "horde": "horde", "stable-horde": "horde", "image-horde": "horde",
+    "z-image-turbo": "z-image-turbo", "z-image": "z-image-turbo", "通义生图": "z-image-turbo",
+    "flux-3-klein": "flux-3-klein", "flux3-klein": "flux-3-klein",
+    "flux-2-klein": "flux-2-klein", "flux2-klein": "flux-2-klein", "flux-2-klein-4b": "flux-2-klein",
+    "flux-2-dev": "flux-2-dev", "flux2-dev": "flux-2-dev",
 }
-IMAGE_PRIORITY = ("pollinations", "flux-schnell", "sd3-medium", "pimage", "flux-dev", "kavel", "horde")
+IMAGE_PRIORITY = ("pollinations", "flux-2-klein", "z-image-turbo", "flux-3-klein",
+                  "flux-schnell", "sd3-medium", "pimage", "flux-dev", "flux-2-dev", "kavel", "horde")
 
 
 def _img_size(size):
@@ -1288,20 +1297,43 @@ GRADIO_SPACES = {
         "host": "stabilityai-stable-diffusion-3-medium.hf.space",
         "args": lambda p, w, h: [p, "", 0, True, w, h, 5.0, 28], "note": "SD3-Medium(官方)",
     },
+    # ---- 第二批：2026-11 新实测匿名端点（ZeroGPU，冷备/分流）----
+    "z-image-turbo": {
+        "host": "tongyi-mai-z-image-turbo.hf.space", "ep": "generate",
+        "args": lambda p, w, h: [p, "1024x1024 ( 1:1 )", 0, 9, 3, True, None],
+        "note": "Z-Image-Turbo(通义)",
+    },
+    "flux-3-klein": {
+        "host": "black-forest-labs-flux-3-image-klein.hf.space", "ep": "generate",
+        "args": lambda p, w, h: [p, [], "Distilled (16 steps)", 0, True, 768, 768, 16, 3.5, False],
+        "note": "FLUX.3-Klein(官方)",
+    },
+    "flux-2-klein": {
+        "host": "black-forest-labs-flux-2-klein-4b.hf.space", "ep": "infer",
+        "args": lambda p, w, h: [p, [], "Distilled (4 steps)", 0, True, 768, 768, 4, 3.5, False],
+        "note": "FLUX.2-Klein-4B(官方)",
+    },
+    "flux-2-dev": {
+        "host": "black-forest-labs-flux-2-dev.hf.space", "ep": "infer",
+        "args": lambda p, w, h: [p, [], 0, True, 768, 768, 28, 3.5, False],
+        "note": "FLUX.2-Dev(官方)",
+    },
 }
 
 
 def _img_gradio_space(prompt, w, h, key):
-    """通用：匿名调官方 HF Space 的 /infer，下载 gradio file 图片。
+    """通用：匿名调官方 HF Space，下载 gradio file 图片。
+    端点名默认 infer，可用 cfg['ep'] 覆盖（如 z-image/flux-3 用 generate）。
     Render 出口 IP 常先收到一个 error(冷启动/限流)，需重试提交才是 complete。"""
     cfg = GRADIO_SPACES[key]
     base = "https://" + cfg["host"]
+    ep = cfg.get("ep", "infer")
     hd = {"User-Agent": "Mozilla/5.0", "Accept": "text/event-stream"}
     data = cfg["args"](prompt, w, h)
     last_err = ""
     for attempt in range(3):
         try:
-            r = requests.post(base + "/gradio_api/call/infer", json={"data": data},
+            r = requests.post(base + "/gradio_api/call/" + ep, json={"data": data},
                               timeout=(CONNECT_TIMEOUT, 45), headers=hd)
             eid = (r.json() or {}).get("event_id")
             if not eid:
@@ -1310,7 +1342,7 @@ def _img_gradio_space(prompt, w, h, key):
                 continue
             img_url = None
             err_text = ""
-            with requests.get(base + "/gradio_api/call/infer/" + eid, stream=True,
+            with requests.get(base + "/gradio_api/call/" + ep + "/" + eid, stream=True,
                               timeout=(CONNECT_TIMEOUT, IMG_UPLOAD_TIMEOUT), headers=hd) as s:
                 buf = []
                 for line in s.iter_lines(decode_unicode=True):
@@ -1367,6 +1399,22 @@ def _img_flux_dev(p, w, h):
 
 def _img_sd3(p, w, h):
     return _img_gradio_space(p, w, h, "sd3-medium")
+
+
+def _img_z_image_turbo(p, w, h):
+    return _img_gradio_space(p, w, h, "z-image-turbo")
+
+
+def _img_flux3_klein(p, w, h):
+    return _img_gradio_space(p, w, h, "flux-3-klein")
+
+
+def _img_flux2_klein(p, w, h):
+    return _img_gradio_space(p, w, h, "flux-2-klein")
+
+
+def _img_flux2_dev(p, w, h):
+    return _img_gradio_space(p, w, h, "flux-2-dev")
 
 
 def _img_kavel(prompt, w, h):
@@ -1430,10 +1478,14 @@ def _img_horde(prompt, w, h):
 
 IMG_UPSTREAM_FNS = {
     "pollinations": _img_pollinations,
+    "flux-2-klein": _img_flux2_klein,
+    "z-image-turbo": _img_z_image_turbo,
+    "flux-3-klein": _img_flux3_klein,
     "flux-schnell": _img_flux_schnell,
     "sd3-medium": _img_sd3,
     "pimage": _img_pimage,
     "flux-dev": _img_flux_dev,
+    "flux-2-dev": _img_flux2_dev,
     "kavel": _img_kavel,
     "horde": _img_horde,
 }
