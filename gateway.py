@@ -1207,20 +1207,26 @@ def _img_size(size):
 
 
 def _img_pollinations(prompt, w, h):
-    """URL 直出，秒回。503 多为瞬时限流，短退避重试。返回图片字节。"""
-    url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt)
-           + f"?width={w}&height={h}&nologo=true&seed={uuid.uuid4().int % 100000}")
+    """URL 直出，秒回。双端点：image.pollinations.ai 主，gen.pollinations.ai 备。
+    503/402 多为瞬时限流，切端点+短退避重试。返回图片字节。"""
+    q = urllib.parse.quote(prompt)
+    seed = uuid.uuid4().int % 100000
+    urls = [
+        ("image.pollinations.ai/prompt/" + q + f"?width={w}&height={h}&nologo=true&seed={seed}", "pollinations(sana)"),
+        ("gen.pollinations.ai/image/" + q + f"?width={w}&height={h}&seed={seed}", "pollinations(gen)"),
+    ]
     last = ""
-    for attempt in range(3):
+    for attempt in range(4):
+        url, tag = urls[attempt % 2]
         try:
-            r = requests.get(url, timeout=(CONNECT_TIMEOUT, 45),
+            r = requests.get("https://" + url, timeout=(CONNECT_TIMEOUT, 45),
                              headers={"User-Agent": "Mozilla/5.0"})
             if r.status_code == 200 and len(r.content) >= 3000:
-                return r.content, "pollinations(sana)", False
+                return r.content, tag, False
             last = f"HTTP {r.status_code} / {len(r.content)}B"
         except Exception as e:
             last = str(e)[:60]
-        if attempt < 2:
+        if attempt < 3:
             time.sleep(1.5 * (attempt + 1))
     raise RuntimeError("pollinations " + last)
 
