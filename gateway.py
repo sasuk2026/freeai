@@ -162,8 +162,11 @@ def model_list():
     # 生图模型（OpenAI 兼容 /v1/images/generations），标注 type=image 与对话模型区分。
     # 均为实测匿名免 key 上游，auto 为自动故障转移。
     for mid, note in [
-        ("auto", "自动故障转移：pollinations→P-Image-OSS→kavel→AI Horde"),
+        ("auto", "自动故障转移：pollinations→FLUX-schnell→SD3→P-Image-OSS→FLUX-dev→kavel→Horde"),
         ("pollinations", "秒回，底层 sana，画质中等"),
+        ("flux-schnell", "FLUX.1-schnell 官方 Space，4步极速，画质好"),
+        ("flux-dev", "FLUX.1-dev 官方 Space，高画质，约1-3分钟"),
+        ("sd3-medium", "Stability AI 官方 SD3 Medium，画质好"),
         ("p-image-oss", "MiniMax-H3 新模型，4MP 高清，画质最佳，约30-90秒"),
         ("kavel", "replicate 真图，1024²，有水印，约30-60秒"),
         ("aihorde", "社区 SD/Flux，≤580，慢且易过载"),
@@ -1180,14 +1183,16 @@ IMG_UPLOAD_TIMEOUT = int(os.environ.get("HUB_IMG_UPLOAD_TIMEOUT", "150"))  # 单
 # 上游模型别名 → 内部 key；"auto" 按 PRIORITY 顺序故障转移
 IMAGE_MODEL_MAP = {
     "auto": "auto", "image-auto": "auto",
-    "pollinations": "pollinations", "sana": "pollinations", "flux": "pollinations",
-    "image-pollinations": "pollinations", "image-sana": "pollinations",
+    "pollinations": "pollinations", "sana": "pollinations", "image-pollinations": "pollinations", "image-sana": "pollinations",
+    "flux": "flux-schnell", "flux-schnell": "flux-schnell", "flux1-schnell": "flux-schnell", "image-flux": "flux-schnell",
+    "flux-dev": "flux-dev", "flux1-dev": "flux-dev",
+    "sd3": "sd3-medium", "sd3-medium": "sd3-medium", "stable-diffusion-3": "sd3-medium",
     "p-image-oss": "pimage", "p-image": "pimage", "p-h3-image": "pimage",
     "minimax-h3": "pimage", "h3": "pimage", "image-h3": "pimage",
     "kavel": "kavel", "kavel-image": "kavel", "image-kavel": "kavel",
     "aihorde": "horde", "horde": "horde", "stable-horde": "horde", "image-horde": "horde",
 }
-IMAGE_PRIORITY = ("pollinations", "pimage", "kavel", "horde")
+IMAGE_PRIORITY = ("pollinations", "flux-schnell", "sd3-medium", "pimage", "flux-dev", "kavel", "horde")
 
 
 def _img_size(size):
@@ -1261,6 +1266,81 @@ def _img_pimage(prompt, w, h):
     raise RuntimeError("P-Image-OSS 未返回图片")
 
 
+# 官方 HF Space 通用匿名生图（FLUX.1-schnell / FLUX.1-dev / SD3-Medium）
+# gradio /infer 端点统一参数：[prompt, seed, randomize_seed, ...]
+# 返回的图是 gradio_api/file=/tmp/gradio/... 路径，需带 Referer+UA 绕过防盗链下载。
+GRADIO_SPACES = {
+    "flux-schnell": {
+        "host": "black-forest-labs-flux-1-schnell.hf.space",
+        "args": lambda p, w, h: [p, 0, True, w, h, 4], "note": "FLUX.1-schnell(官方)",
+    },
+    "flux-dev": {
+        "host": "black-forest-labs-flux-1-dev.hf.space",
+        "args": lambda p, w, h: [p, 0, True, w, h, 3.5, 20], "note": "FLUX.1-dev(官方)",
+    },
+    "sd3-medium": {
+        "host": "stabilityai-stable-diffusion-3-medium.hf.space",
+        "args": lambda p, w, h: [p, "", 0, True, w, h, 5.0, 28], "note": "SD3-Medium(官方)",
+    },
+}
+
+
+def _img_gradio_space(prompt, w, h, key):
+    """通用：匿名调官方 HF Space 的 /infer，下载 gradio file 图片。"""
+    cfg = GRADIO_SPACES[key]
+    host = cfg["host"]
+    base = "https://" + host
+    hd = {"User-Agent": "Mozilla/5.0"}
+    data = cfg["args"](prompt, w, h)
+    r = requests.post(base + "/gradio_api/call/infer", json={"data": data},
+                      timeout=(CONNECT_TIMEOUT, 45), headers=hd)
+    eid = (r.json() or {}).get("event_id")
+    if not eid:
+        raise RuntimeError(f"{key} 无 event_id: " + r.text[:100])
+    img_path = None
+    with requests.get(base + "/gradio_api/call/infer/" + eid, stream=True,
+                      timeout=(CONNECT_TIMEOUT, IMG_UPLOAD_TIMEOUT), headers=hd) as s:
+        buf = []
+        for line in s.iter_lines(decode_unicode=True):
+            if line:
+                buf.append(line)
+                continue
+            block = "\n".join(buf)
+            buf = []
+            low = block.lower()
+            if "event: error" in low:
+                # 首个 error 常是冷启动，跳过继续；真正的 error data 决定是否放弃
+                continue
+            m = re.search(r"/tmp/gradio/[0-9a-f]+/[A-Za-z0-9_.-]+\.(?:webp|png|jpg)", block)
+            if m and ("complete" in low or "generating" in low):
+                img_path = m.group(0)  # 持续更新，取最后一个（最终图）
+        if not img_path:
+            m = re.search(r"/tmp/gradio/[0-9a-f]+/[A-Za-z0-9_.-]+\.(?:webp|png|jpg)", "\n".join(buf))
+            if m:
+                img_path = m.group(0)
+    if not img_path:
+        raise RuntimeError(key + " 未返回图片路径")
+    # 防盗链：必须带 Referer + UA
+    ir = requests.get(base + "/gradio_api/file=" + img_path,
+                      timeout=(CONNECT_TIMEOUT, 60),
+                      headers={"Referer": base + "/", "User-Agent": "Mozilla/5.0"})
+    if ir.status_code != 200 or len(ir.content) < 5000:
+        raise RuntimeError(f"{key} 下载失败 HTTP {ir.status_code}")
+    return ir.content, cfg["note"], False
+
+
+def _img_flux_schnell(p, w, h):
+    return _img_gradio_space(p, w, h, "flux-schnell")
+
+
+def _img_flux_dev(p, w, h):
+    return _img_gradio_space(p, w, h, "flux-dev")
+
+
+def _img_sd3(p, w, h):
+    return _img_gradio_space(p, w, h, "sd3-medium")
+
+
 def _img_kavel(prompt, w, h):
     """kavel.ai 匿名钱包：提交 → 轮询 → 下载 CDN 真图。"""
     anon = "fai-" + uuid.uuid4().hex[:16]
@@ -1322,7 +1402,10 @@ def _img_horde(prompt, w, h):
 
 IMG_UPSTREAM_FNS = {
     "pollinations": _img_pollinations,
+    "flux-schnell": _img_flux_schnell,
+    "sd3-medium": _img_sd3,
     "pimage": _img_pimage,
+    "flux-dev": _img_flux_dev,
     "kavel": _img_kavel,
     "horde": _img_horde,
 }
