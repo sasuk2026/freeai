@@ -273,6 +273,32 @@ footer{text-align:center;color:var(--dim);font-size:11.5px;margin-top:30px;line-
     </div>
   </div>
 
+  <!-- 生图：OpenAI 兼容 /v1/images/generations，匿名免 key 多上游故障转移 -->
+  <div id="imageBox" style="margin:14px 0 4px;padding:14px 16px;border:1px solid rgba(120,220,170,.28);border-radius:10px;background:rgba(80,200,140,.05)">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;flex-wrap:wrap">
+      <div style="font-weight:700;font-size:15px">🖼️ AI 生图 <span style="font-weight:400;font-size:12px;opacity:.7">（匿名免 key · 多上游自动故障转移）</span></div>
+      <span id="imgStatus" style="font-size:12px;opacity:.7"></span>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:9px">
+      <select id="imgModel" title="生图模型" style="padding:7px 10px;border:1px solid rgba(140,160,200,.35);border-radius:8px;background:rgba(0,0,0,.18);color:var(--txt);font:13px inherit">
+        <option value="auto">auto — 自动故障转移（推荐）</option>
+        <option value="pollinations">pollinations — 秒回，sana，画质中等</option>
+        <option value="p-image-oss">p-image-oss — MiniMax-H3，4MP 高清（约90秒）</option>
+        <option value="kavel">kavel — replicate 真图（约60秒）</option>
+        <option value="aihorde">aihorde — 社区 SD/Flux（慢）</option>
+      </select>
+      <select id="imgSize" title="尺寸" style="padding:7px 10px;border:1px solid rgba(140,160,200,.35);border-radius:8px;background:rgba(0,0,0,.18);color:var(--txt);font:13px inherit">
+        <option value="512x512">512 × 512</option>
+        <option value="1024x1024" selected>1024 × 1024</option>
+        <option value="1024x1536">1024 × 1536</option>
+        <option value="1536x1024">1536 × 1024</option>
+      </select>
+      <button class="ghost mini" onclick="imgGenerate()">✨ 生成图片</button>
+    </div>
+    <textarea id="imgPrompt" spellcheck="false" placeholder="输入画面描述，例如：一只金毛犬在夕阳下的草地奔跑，写实摄影风格…" style="width:100%;min-height:64px;box-sizing:border-box;resize:vertical;padding:10px 12px;border:1px solid rgba(140,160,200,.35);border-radius:8px;background:rgba(0,0,0,.18);color:var(--txt);font:13px/1.6 inherit;outline:none"></textarea>
+    <div id="imgResult" style="margin-top:10px;display:none"></div>
+  </div>
+
   <div class="tabs" id="codeTabs"></div>
   <pre id="codeBox"><span class="c">选择上方语言查看调用示例…</span></pre>
 </div>
@@ -6588,6 +6614,39 @@ function personaClear(){
 }
 document.getElementById('personaText').addEventListener('input',personaRefreshStatus);
 personaLoad();
+
+// ---------- AI 生图（OpenAI 兼容 /v1/images/generations）----------
+function imgApiBase(){
+  var b = baseVal();
+  // 去掉结尾 /v1，再拼回 /v1/images/generations，兼容根路径与 /v1 两种写法
+  return b.replace(/\/v1$/, '') + '/v1/images/generations';
+}
+async function imgGenerate(){
+  const st = document.getElementById('imgStatus');
+  const box = document.getElementById('imgResult');
+  const prompt = document.getElementById('imgPrompt').value.trim();
+  if(!prompt){ toast('请先输入画面描述'); return; }
+  const model = document.getElementById('imgModel').value;
+  const size  = document.getElementById('imgSize').value;
+  st.textContent = '生成中…（高清模型可能需 30-90 秒）';
+  box.style.display = 'none';
+  try{
+    const r = await fetch(imgApiBase(), {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({model:model, prompt:prompt, size:size, n:1})
+    });
+    const j = await r.json();
+    if(!r.ok || j.error){ st.textContent = '⚠ 生成失败'; toast('生成失败：'+((j.error&&j.error.message)||r.status)); return; }
+    const url = (j.data&&j.data[0]&&j.data[0].url) || '';
+    const note = j.hub_upstream || '';
+    st.textContent = '✅ 完成 · '+note;
+    box.style.display = 'block';
+    box.innerHTML = '<div style="padding:12px;border:1px solid rgba(120,220,170,.3);border-radius:10px;background:rgba(0,0,0,.15)">'
+      + '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">'
+      + (url ? '<a href="'+url+'" target="_blank" rel="noopener"><img src="'+url+'" style="max-width:100%;max-height:420px;border-radius:8px;display:block" alt="生成结果"></a>' : '<span>无图片 URL</span>')
+      + '</div><div style="margin-top:8px;font-size:12px;opacity:.7">上游：'+note+' · <a href="'+url+'" target="_blank" rel="noopener">打开原图</a></div></div>';
+  }catch(e){ st.textContent='⚠ 生成失败'; toast('请求失败：'+e.message); }
+}
 
 // ---------- 复制 ----------
 function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove('show'),1600);}
