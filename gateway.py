@@ -1286,47 +1286,69 @@ GRADIO_SPACES = {
 
 
 def _img_gradio_space(prompt, w, h, key):
-    """通用：匿名调官方 HF Space 的 /infer，下载 gradio file 图片。"""
+    """通用：匿名调官方 HF Space 的 /infer，下载 gradio file 图片。
+    Render 出口 IP 常先收到一个 error(冷启动/限流)，需重试提交才是 complete。"""
     cfg = GRADIO_SPACES[key]
-    host = cfg["host"]
-    base = "https://" + host
-    hd = {"User-Agent": "Mozilla/5.0"}
+    base = "https://" + cfg["host"]
+    hd = {"User-Agent": "Mozilla/5.0", "Accept": "text/event-stream"}
     data = cfg["args"](prompt, w, h)
-    r = requests.post(base + "/gradio_api/call/infer", json={"data": data},
-                      timeout=(CONNECT_TIMEOUT, 45), headers=hd)
-    eid = (r.json() or {}).get("event_id")
-    if not eid:
-        raise RuntimeError(f"{key} 无 event_id: " + r.text[:100])
-    img_path = None
-    with requests.get(base + "/gradio_api/call/infer/" + eid, stream=True,
-                      timeout=(CONNECT_TIMEOUT, IMG_UPLOAD_TIMEOUT), headers=hd) as s:
-        buf = []
-        for line in s.iter_lines(decode_unicode=True):
-            if line:
-                buf.append(line)
+    last_err = ""
+    for attempt in range(3):
+        try:
+            r = requests.post(base + "/gradio_api/call/infer", json={"data": data},
+                              timeout=(CONNECT_TIMEOUT, 45), headers=hd)
+            eid = (r.json() or {}).get("event_id")
+            if not eid:
+                last_err = "无event_id:" + r.text[:80]
+                time.sleep(2)
                 continue
-            block = "\n".join(buf)
-            buf = []
-            low = block.lower()
-            if "event: error" in low:
-                # 首个 error 常是冷启动，跳过继续；真正的 error data 决定是否放弃
+            img_url = None
+            err_text = ""
+            with requests.get(base + "/gradio_api/call/infer/" + eid, stream=True,
+                              timeout=(CONNECT_TIMEOUT, IMG_UPLOAD_TIMEOUT), headers=hd) as s:
+                buf = []
+                for line in s.iter_lines(decode_unicode=True):
+                    if line:
+                        buf.append(line)
+                        continue
+                    block = "\n".join(buf)
+                    buf = []
+                    low = block.lower()
+                    if "event: error" in low:
+                        merr = re.search(r'"error"\s*:\s*"([^"]{0,160})', block)
+                        err_text = merr.group(1) if merr else block[:120]
+                        continue
+                    # 优先直接取完整 url 字段（Gradio 官方格式），其次取 path 自行拼接
+                    mu = re.search(r'"url"\s*:\s*"([^"]+gradio_api/file=[^"]+)"', block)
+                    mp = re.search(r'"path"\s*:\s*"([^"]+/tmp/gradio/[^"]+)"', block)
+                    if mu:
+                        img_url = mu.group(1).replace("\\/", "/")
+                    elif mp and ("complete" in low or "generating" in low):
+                        img_url = base + "/gradio_api/file=" + mp.group(1).replace("\\/", "/")
+            if not img_url:
+                tail = "\n".join(buf)
+                mu = re.search(r'"url"\s*:\s*"([^"]+gradio_api/file=[^"]+)"', tail)
+                mp = re.search(r'([^\"]*/tmp/gradio/[0-9a-f]+/[A-Za-z0-9_.-]+\.(?:webp|png|jpg))', tail)
+                if mu:
+                    img_url = mu.group(1).replace("\\/", "/")
+                elif mp:
+                    p = mp.group(1)
+                    img_url = p if p.startswith("http") else base + "/gradio_api/file=" + p.lstrip("/")
+            if not img_url:
+                last_err = err_text or "未返回图片路径"
+                time.sleep(2)
                 continue
-            m = re.search(r"/tmp/gradio/[0-9a-f]+/[A-Za-z0-9_.-]+\.(?:webp|png|jpg)", block)
-            if m and ("complete" in low or "generating" in low):
-                img_path = m.group(0)  # 持续更新，取最后一个（最终图）
-        if not img_path:
-            m = re.search(r"/tmp/gradio/[0-9a-f]+/[A-Za-z0-9_.-]+\.(?:webp|png|jpg)", "\n".join(buf))
-            if m:
-                img_path = m.group(0)
-    if not img_path:
-        raise RuntimeError(key + " 未返回图片路径")
-    # 防盗链：必须带 Referer + UA
-    ir = requests.get(base + "/gradio_api/file=" + img_path,
-                      timeout=(CONNECT_TIMEOUT, 60),
-                      headers={"Referer": base + "/", "User-Agent": "Mozilla/5.0"})
-    if ir.status_code != 200 or len(ir.content) < 5000:
-        raise RuntimeError(f"{key} 下载失败 HTTP {ir.status_code}")
-    return ir.content, cfg["note"], False
+            # 防盗链：必须带 Referer + UA
+            ir = requests.get(img_url, timeout=(CONNECT_TIMEOUT, 60),
+                              headers={"Referer": base + "/", "User-Agent": "Mozilla/5.0"})
+            if ir.status_code != 200 or len(ir.content) < 5000:
+                last_err = f"下载失败 HTTP {ir.status_code}"
+                continue
+            return ir.content, cfg["note"], False
+        except Exception as e:
+            last_err = str(e)[:100]
+            time.sleep(2)
+    raise RuntimeError(key + " " + last_err)
 
 
 def _img_flux_schnell(p, w, h):
@@ -1444,7 +1466,8 @@ def images_generations():
     fmt = str(body.get("response_format") or "url").lower()
 
     key = IMAGE_MODEL_MAP.get(model.lower(), "auto")
-    chain = IMAGE_PRIORITY if key == "auto" else (key,)
+    # 具体模型优先，失败后自动回退到其余全部上游兜底，避免爆 "all image upstreams failed"
+    chain = IMAGE_PRIORITY if key == "auto" else (key,) + tuple(u for u in IMAGE_PRIORITY if u != key)
     errors = []
     raw = None
     upstream_note = ""
