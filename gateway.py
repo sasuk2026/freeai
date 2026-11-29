@@ -23,7 +23,7 @@ FreeLLM Hub — 免 key 公益大模型聚合网关
 部署：python3 gateway.py   （默认 0.0.0.0:$PORT，PORT 缺省 8000）
 依赖：flask, requests
 """
-import json, os, time, threading, base64
+import json, os, time, threading, base64, uuid, re, urllib.parse
 from flask import Flask, request, Response, jsonify, stream_with_context
 import requests
 
@@ -47,6 +47,8 @@ def add_cors(resp):
 
 @app.route("/v1/chat/completions", methods=["OPTIONS"])
 @app.route("/v1/models", methods=["OPTIONS"])
+@app.route("/v1/images/generations", methods=["OPTIONS"])
+@app.route("/v1/images/<path:imgname>", methods=["OPTIONS"])
 @app.route("/persona", methods=["OPTIONS"])
 def options_preflight():
     return Response(status=204)
@@ -157,6 +159,18 @@ def model_list():
         if e.get("params"):
             m["params"] = e["params"]
         out.append(m)
+    # 生图模型（OpenAI 兼容 /v1/images/generations），标注 type=image 与对话模型区分。
+    # 均为实测匿名免 key 上游，auto 为自动故障转移。
+    for mid, note in [
+        ("auto", "自动故障转移：pollinations→P-Image-OSS→kavel→AI Horde"),
+        ("pollinations", "秒回，底层 sana，画质中等"),
+        ("p-image-oss", "MiniMax-H3 新模型，4MP 高清，画质最佳，约30-90秒"),
+        ("kavel", "replicate 真图，1024²，有水印，约30-60秒"),
+        ("aihorde", "社区 SD/Flux，≤580，慢且易过载"),
+    ]:
+        out.append({"id": mid, "object": "model", "created": 1794268800,
+                    "owned_by": "freeai-image", "type": "image",
+                    "note": note, "verified": True})
     return out
 
 
@@ -1144,6 +1158,261 @@ def chat():
     _diag["result"] = "ALL_FAILED"
     return jsonify({"error": {"message": "all upstreams failed", "type": "upstream_error",
                               "tried": errors}}), 502
+
+
+# ============================================================================
+# 生图：OpenAI 兼容 POST /v1/images/generations
+# 接入 4 个实测「真·匿名免 key」上游，按优先级故障转移：
+#   1) pollinations  — URL 直出，秒回，底层 sana（画质中等、稳）
+#   2) P-Image-OSS   — PrunaAI 官方 HF Space，MiniMax-H3，4MP 高清（画质最佳、慢）
+#   3) kavel.ai      — 匿名钱包 x-anon-id，replicate 真图（需提交+轮询）
+#   4) AI Horde      — 匿名 key，社区 SD/Flux（慢、易过载、≤580）
+# 出图统一落到本地缓存目录，返回 {url} 或 {b64_json}，第三方 APP 标准兼容。
+# ============================================================================
+IMG_CACHE_DIR = os.path.join(BASE_DIR, "images_cache")
+try:
+    os.makedirs(IMG_CACHE_DIR, exist_ok=True)
+except Exception:
+    pass
+IMG_CACHE_MAX = int(os.environ.get("HUB_IMG_CACHE_MAX", "200"))  # 最多保留张数
+IMG_UPLOAD_TIMEOUT = int(os.environ.get("HUB_IMG_UPLOAD_TIMEOUT", "150"))  # 单张出图总预算(秒)
+
+# 上游模型别名 → 内部 key；"auto" 按 PRIORITY 顺序故障转移
+IMAGE_MODEL_MAP = {
+    "auto": "auto", "image-auto": "auto",
+    "pollinations": "pollinations", "sana": "pollinations", "flux": "pollinations",
+    "image-pollinations": "pollinations", "image-sana": "pollinations",
+    "p-image-oss": "pimage", "p-image": "pimage", "p-h3-image": "pimage",
+    "minimax-h3": "pimage", "h3": "pimage", "image-h3": "pimage",
+    "kavel": "kavel", "kavel-image": "kavel", "image-kavel": "kavel",
+    "aihorde": "horde", "horde": "horde", "stable-horde": "horde", "image-horde": "horde",
+}
+IMAGE_PRIORITY = ("pollinations", "pimage", "kavel", "horde")
+
+
+def _img_size(size):
+    """把 OpenAI size 字符串解析成 (w,h)；返回安全范围内的整数。"""
+    m = re.match(r"(\d+)\s*[xX×]\s*(\d+)", str(size or ""))
+    if not m:
+        return 1024, 1024
+    w, h = int(m.group(1)), int(m.group(2))
+    w = max(64, min(w, 1536))
+    h = max(64, min(h, 1536))
+    return w, h
+
+
+def _img_pollinations(prompt, w, h):
+    """URL 直出，秒回。503 多为瞬时限流，短退避重试。返回图片字节。"""
+    url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt)
+           + f"?width={w}&height={h}&nologo=true&seed={uuid.uuid4().int % 100000}")
+    last = ""
+    for attempt in range(3):
+        try:
+            r = requests.get(url, timeout=(CONNECT_TIMEOUT, 45),
+                             headers={"User-Agent": "Mozilla/5.0"})
+            if r.status_code == 200 and len(r.content) >= 3000:
+                return r.content, "pollinations(sana)", False
+            last = f"HTTP {r.status_code} / {len(r.content)}B"
+        except Exception as e:
+            last = str(e)[:60]
+        if attempt < 2:
+            time.sleep(1.5 * (attempt + 1))
+    raise RuntimeError("pollinations " + last)
+
+
+def _img_pimage(prompt, w, h):
+    """PrunaAI P-Image-OSS 官方 Space，gradio queue API 匿名调用，4MP 高清。"""
+    ratio = w / h if h else 1.0
+    aspect = "1:1" if 0.85 <= ratio <= 1.18 else ("16:9" if ratio > 1.18 else "9:16")
+    payload = {"data": [prompt, aspect, "4 MP", True, uuid.uuid4().int % 100000, False]}
+    r = requests.post("https://PrunaAI-P-Image-OSS.hf.space/gradio_api/call/generate",
+                      json=payload, timeout=(CONNECT_TIMEOUT, 45),
+                      headers={"User-Agent": "Mozilla/5.0"})
+    eid = (r.json() or {}).get("event_id")
+    if not eid:
+        raise RuntimeError("P-Image-OSS 无 event_id: " + r.text[:120])
+    # SSE 轮询（一次性读取，拿到 complete 里的 base64）
+    with requests.get("https://PrunaAI-P-Image-OSS.hf.space/gradio_api/call/generate/" + eid,
+                      stream=True, timeout=(CONNECT_TIMEOUT, IMG_UPLOAD_TIMEOUT),
+                      headers={"User-Agent": "Mozilla/5.0"}) as s:
+        buf = []
+        for line in s.iter_lines(decode_unicode=True):
+            if line:
+                buf.append(line)
+                continue
+            block = "\n".join(buf)
+            buf = []
+            if "event: error" in block.lower():
+                raise RuntimeError("P-Image-OSS error: " + block[:160])
+            if "complete" in block.lower() and "base64," in block:
+                m = re.search(r"base64,([A-Za-z0-9+/=]+)", block)
+                if m:
+                    raw = base64.b64decode(m.group(1))
+                    if len(raw) > 10000:
+                        return raw, "P-Image-OSS(MiniMax-H3)", True
+        # 流结束前最后一块
+        block = "\n".join(buf)
+        if "base64," in block:
+            m = re.search(r"base64,([A-Za-z0-9+/=]+)", block)
+            if m:
+                raw = base64.b64decode(m.group(1))
+                if len(raw) > 10000:
+                    return raw, "P-Image-OSS(MiniMax-H3)", True
+    raise RuntimeError("P-Image-OSS 未返回图片")
+
+
+def _img_kavel(prompt, w, h):
+    """kavel.ai 匿名钱包：提交 → 轮询 → 下载 CDN 真图。"""
+    anon = "fai-" + uuid.uuid4().hex[:16]
+    hd = {"content-type": "application/json", "x-anon-id": anon, "User-Agent": "Mozilla/5.0"}
+    ar = "1:1" if abs(w - h) < w * 0.15 else ("16:9" if w > h else "9:16")
+    payload = {"provider": "kie", "mediaType": "image", "model": "kavel-image-v1",
+               "scene": "text-to-image", "prompt": prompt, "options": {"aspect_ratio": ar}}
+    r = requests.post("https://www.kavel.ai/api/ai/generate", json=payload,
+                      timeout=(CONNECT_TIMEOUT, 45), headers=hd)
+    tid = ((r.json() or {}).get("data") or {}).get("id")
+    if not tid:
+        raise RuntimeError("kavel 提交失败: " + r.text[:120])
+    deadline = time.time() + IMG_UPLOAD_TIMEOUT
+    while time.time() < deadline:
+        time.sleep(10)
+        q = requests.get("https://www.kavel.ai/api/ai/anon-query",
+                         params={"taskId": tid, "provider": "kie", "mediaType": "image"},
+                         timeout=(CONNECT_TIMEOUT, 30), headers=hd).json()
+        d = (q or {}).get("data") or {}
+        if d.get("status") == "success":
+            imgs = d.get("images") or []
+            if imgs:
+                ir = requests.get(imgs[0], timeout=(CONNECT_TIMEOUT, 60),
+                                  headers={"User-Agent": "Mozilla/5.0"})
+                if ir.status_code == 200 and len(ir.content) > 5000:
+                    return ir.content, "kavel(replicate)", True
+            raise RuntimeError("kavel 成功但无图")
+        if str(d.get("status", "")).lower() in ("failed", "error"):
+            raise RuntimeError("kavel 任务失败")
+    raise RuntimeError("kavel 超时")
+
+
+def _img_horde(prompt, w, h):
+    """AI Horde 匿名 key：提交 → 轮询 → 下载 WebP。匿名限 ≤580。"""
+    w, h = min(w, 576), min(h, 576)
+    hd = {"apikey": "0000000000", "Client-Agent": "freeai-hub:1.0:image",
+          "Content-Type": "application/json"}
+    payload = {"prompt": prompt, "params": {"width": w, "height": h, "steps": 20, "n": 1},
+               "models": [], "nsfw": False}
+    r = requests.post("https://aihorde.net/api/v2/generate/async", json=payload,
+                      timeout=(CONNECT_TIMEOUT, 45), headers=hd)
+    jid = (r.json() or {}).get("id")
+    if not jid:
+        raise RuntimeError("horde 提交失败: " + r.text[:120])
+    deadline = time.time() + IMG_UPLOAD_TIMEOUT
+    while time.time() < deadline:
+        time.sleep(8)
+        st = requests.get("https://aihorde.net/api/v2/generate/status/" + jid,
+                          timeout=(CONNECT_TIMEOUT, 30), headers=hd).json()
+        for g in (st.get("generations") or []):
+            url = g.get("img2img") or g.get("url")
+            if url:
+                ir = requests.get(url, timeout=(CONNECT_TIMEOUT, 60),
+                                  headers={"User-Agent": "Mozilla/5.0"})
+                if ir.status_code == 200 and len(ir.content) > 30000:
+                    return ir.content, "AI-Horde(SD/Flux)", True
+    raise RuntimeError("horde 超时/过载")
+
+
+IMG_UPSTREAM_FNS = {
+    "pollinations": _img_pollinations,
+    "pimage": _img_pimage,
+    "kavel": _img_kavel,
+    "horde": _img_horde,
+}
+
+
+def _img_cache_save(raw):
+    """落盘图片，返回 (文件名, mime)。超出上限清理最旧的。"""
+    import imghdr
+    mime = imghdr.what(None, raw) or "jpeg"
+    if mime not in ("jpeg", "png", "webp"):
+        mime = "jpeg"
+    ext = {"jpeg": "jpg", "png": "png", "webp": "webp"}[mime]
+    name = f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}.{ext}"
+    with open(os.path.join(IMG_CACHE_DIR, name), "wb") as f:
+        f.write(raw)
+    try:
+        files = sorted(os.listdir(IMG_CACHE_DIR))
+        while len(files) > IMG_CACHE_MAX:
+            os.remove(os.path.join(IMG_CACHE_DIR, files.pop(0)))
+    except Exception:
+        pass
+    return name, "image/" + mime
+
+
+@app.route("/v1/images/generations", methods=["POST"])
+def images_generations():
+    if not check_auth():
+        return jsonify({"error": "unauthorized"}), 401
+    body = request.get_json(force=True, silent=True) or {}
+    prompt = str(body.get("prompt", "")).strip()
+    if not prompt:
+        return jsonify({"error": {"message": "prompt is required", "type": "invalid_request"}}), 400
+    w, h = _img_size(body.get("size"))
+    model = str(body.get("model") or "auto").strip()
+    n = max(1, min(int(body.get("n") or 1), 4))  # OpenAI 支持 n，最多 4 张
+    fmt = str(body.get("response_format") or "url").lower()
+
+    key = IMAGE_MODEL_MAP.get(model.lower(), "auto")
+    chain = IMAGE_PRIORITY if key == "auto" else (key,)
+    errors = []
+    raw = None
+    upstream_note = ""
+    for up in chain:
+        fn = IMG_UPSTREAM_FNS.get(up)
+        if not fn:
+            continue
+        t0 = time.time()
+        try:
+            # 非 pollinations 的上游可能要几十秒，发个说明写进诊断
+            raw, upstream_note, _ = fn(prompt, w, h)
+            diag_add({"kind": "image", "model": model, "upstream": up,
+                       "lat": round(time.time() - t0, 1), "size": f"{w}x{h}",
+                       "bytes": len(raw), "result": "ok"})
+            break
+        except Exception as ex:
+            errors.append(f"{up}:{str(ex)[:80]}")
+            diag_add({"kind": "image", "model": model, "upstream": up,
+                       "lat": round(time.time() - t0, 1), "result": "fail", "err": str(ex)[:80]})
+            continue
+    if raw is None:
+        return jsonify({"error": {"message": "all image upstreams failed",
+                                  "type": "upstream_error", "tried": errors}}), 502
+
+    name, mime = _img_cache_save(raw)
+    base = request.host_url.rstrip("/")
+    img_url = base + "/v1/images/" + name
+    data = []
+    for _ in range(n):
+        item = {}
+        if fmt == "b64_json":
+            item["b64_json"] = base64.b64encode(raw).decode("ascii")
+        else:
+            item["url"] = img_url
+        data.append(item)
+    return jsonify({"created": int(time.time()), "data": data,
+                    "hub_upstream": upstream_note})
+
+
+@app.route("/v1/images/<path:imgname>", methods=["GET"])
+def images_serve(imgname):
+    """提供缓存图片的读取；限制文件名格式防目录穿越。"""
+    if not re.match(r"^[0-9a-f]+_[0-9a-f]{8}\.(jpg|png|webp)$", imgname, re.I):
+        return "not found", 404
+    p = os.path.join(IMG_CACHE_DIR, imgname)
+    if not os.path.exists(p):
+        return "not found", 404
+    import imghdr
+    mt = imghdr.what(p) or "jpeg"
+    return Response(open(p, "rb").read(), mimetype="image/" + mt,
+                    headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.route("/")
