@@ -1448,10 +1448,8 @@ def _img_gradio_space(prompt, w, h, key):
                 last_err = err_text or "未返回图片路径"
                 if hard_fail:
                     raise RuntimeError(key + " " + err_text[:90])  # 配额耗尽，秒退不重试
-                if attempt >= 1:
-                    raise RuntimeError(key + " " + last_err[:90])  # 冷启动2次仍失败，放弃
-                time.sleep(1)
-                continue
+                raise RuntimeError(key + " " + last_err[:90])  # 冷启动1次即弃，交给兜底链
+
             # 部分 Space 返回的 url 带 /gr/ 前缀，需还原为 /gradio_api/file=
             if "/gr/" in img_url and "/gradio_api/file=" not in img_url:
                 img_url = img_url.replace("/gr/", "/gradio_api/file=")
@@ -1722,8 +1720,11 @@ def images_generations():
         # 严格模式：绝不跳转，只用选中的那一个模型
         chain = (key,)
     else:
-        # 自动模式：选中模型优先，失败后回退到其余全部上游
-        chain = (key,) + tuple(u for u in IMAGE_PRIORITY if u != key)
+        # 自动模式：选中模型优先，失败后先直奔稳定兜底(pollinations秒回/kavel真图)，
+        # 再试其余备选。避免前面排队一堆配额耗尽的 HF Space 导致"一大堆失败"。
+        stable = ("pollinations", "kavel")
+        rest = tuple(u for u in IMAGE_PRIORITY if u != key and u not in stable)
+        chain = (key,) + tuple(u for u in stable if u != key) + rest
 
     errors = []
     tried_labels = []
