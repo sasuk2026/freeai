@@ -1234,12 +1234,35 @@ def _img_size(size):
 
 
 def _img_pollinations(prompt, w, h):
-    """URL 直出，秒回。image.pollinations.ai 是唯一稳定匿名端点（gen 已强制要 key，弃用）。
-    数据中心 IP 偶发 401/503 限流，换 seed + 退避重试。返回图片字节。"""
+    """URL 直出。image.pollinations.ai 免费层对共享出口 IP 限频（约45秒/张，超了回402+Retry-After）。
+    策略：先看全局"上次402时间"文件，若仍在冷却窗内则先睡到恢复再请求；撞402时读Retry-After
+    精准等待一次，最多等约50秒。这样用户点生成是"稍等出图"而非直接失败。"""
     q = urllib.parse.quote(prompt)
     last = ""
-    # 只用 image 端点；每次换 seed 绕开缓存/限流，5 次重试覆盖瞬时风控
-    for attempt in range(5):
+    cooldown_file = os.path.join(IMG_CACHE_DIR, ".pollens_cd")
+    retry_after = 45  # 兜底默认冷却秒数
+
+    def _read_cd():
+        try:
+            return float(open(cooldown_file).read().strip())
+        except Exception:
+            return 0.0
+
+    def _write_cd(sec):
+        try:
+            os.makedirs(IMG_CACHE_DIR, exist_ok=True)
+            with open(cooldown_file, "w") as f:
+                f.write(str(time.time() + sec))
+        except Exception:
+            pass
+
+    # 若上次402标记的恢复时间还没到，先等到恢复（最多睡50秒，避免超过Render总超时）
+    cd_until = _read_cd()
+    wait = cd_until - time.time()
+    if 0 < wait <= 52:
+        time.sleep(wait + 1)
+
+    for attempt in range(3):
         seed = uuid.uuid4().int % 1000000
         url = ("https://image.pollinations.ai/prompt/" + q
                + f"?width={w}&height={h}&nologo=true&seed={seed}")
@@ -1247,22 +1270,31 @@ def _img_pollinations(prompt, w, h):
             r = requests.get(url, timeout=(CONNECT_TIMEOUT, 25),
                              headers={"User-Agent": "Mozilla/5.0", "Referer": "https://pollinations.ai/"})
             if r.status_code == 200 and len(r.content) >= 3000:
-                # 确认是真图片字节（JPEG/PNG/WEBP magic），拒 JSON 错误体
                 magic = r.content[:4]
                 if magic[:3] == b"\xff\xd8\xff" or magic == b"\x89PNG" or r.content[8:12] == b"WEBP":
                     return r.content, "pollinations(sana)", False
                 last = "非图片响应:" + r.text[:40]
             elif r.status_code in (401, 402, 403):
-                # 数据中心 IP 被风控，重试无意义——立即失败让上层换备用源
-                raise RuntimeError(f"pollinations HTTP {r.status_code} (IP受限)")
+                # 读 Retry-After 精准冷却，记到文件让后续请求共享等待
+                try:
+                    retry_after = int(float(r.headers.get("Retry-After", "45")))
+                except Exception:
+                    retry_after = 45
+                retry_after = max(8, min(retry_after, 50))
+                _write_cd(retry_after)
+                wait = retry_after + 1
+                if attempt < 2 and wait <= 52:
+                    time.sleep(wait)  # 等额度恢复后再试一次
+                    continue
+                raise RuntimeError(f"pollinations HTTP {r.status_code}，需等 {retry_after}s")
             else:
                 last = f"HTTP {r.status_code} / {len(r.content)}B"
         except RuntimeError:
             raise
         except Exception as e:
             last = str(e)[:60]
-        if attempt < 4:
-            time.sleep(0.8 * (attempt + 1))
+        if attempt < 2:
+            time.sleep(2)
     raise RuntimeError("pollinations " + last)
 
 
