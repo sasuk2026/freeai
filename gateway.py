@@ -170,10 +170,19 @@ def model_list():
         ("flux-2-dev", "FLUX.2 Dev 官方，768² 高画质，ZeroGPU 排队"),
         ("flux-schnell", "FLUX.1-schnell 官方 Space，4步极速，画质好"),
         ("flux-dev", "FLUX.1-dev 官方 Space，高画质，约1-3分钟"),
+        ("sd3-5-large", "Stability AI 官方 SD3.5 Large，8B 大模型，1024²"),
         ("sd3-medium", "Stability AI 官方 SD3 Medium，画质好"),
         ("p-image-oss", "MiniMax-H3 新模型，4MP 高清，画质最佳，约30-90秒"),
         ("kavel", "replicate 真图，1024²，有水印，约30-60秒"),
         ("aihorde", "社区 SD/Flux，≤580，慢且易过载"),
+        ("kolors", "快手可图 Kolors，中文理解强，1024²，约11秒"),
+        ("flux-krea", "FLUX.1-Krea-Dev 官方，768²，约19秒"),
+        ("qwen-img-fast", "Qwen-Image-Fast，8步极速，约14秒"),
+        ("chroma-hd", "Chroma HD，画质细腻，约37秒"),
+        ("anima-v1", "Anima v1 Fast，约15秒"),
+        ("qwen21", "Qwen-Image 2.1，1024² 高清，约3分钟"),
+        ("qwen21-studio", "Qwen-Image 2.1 Studio，1024² 精绘，约3分钟"),
+        ("hobbylm", "HobbyLM Image 2，SDXL 系"),
     ]:
         out.append({"id": mid, "object": "model", "created": 1794268800,
                     "owned_by": "freeai-image", "type": "image",
@@ -1199,9 +1208,18 @@ IMAGE_MODEL_MAP = {
     "flux-3-klein": "flux-3-klein", "flux3-klein": "flux-3-klein",
     "flux-2-klein": "flux-2-klein", "flux2-klein": "flux-2-klein", "flux-2-klein-4b": "flux-2-klein",
     "flux-2-dev": "flux-2-dev", "flux2-dev": "flux-2-dev",
+    "sd3-5-large": "sd3-5-large", "sd3.5-large": "sd3-5-large", "sd35": "sd3-5-large",
+    "kolors": "kolors", "可图": "kolors", "kuaishou-kolors": "kolors",
+    "flux-krea": "flux-krea", "flux1-krea": "flux-krea", "krea": "flux-krea",
+    "qwen-img-fast": "qwen-img-fast", "qwen-image-fast": "qwen-img-fast",
+    "qwen21": "qwen21", "qwen-image-2.1": "qwen21", "qwen21-studio": "qwen21-studio",
+    "chroma-hd": "chroma-hd", "chroma": "chroma-hd",
+    "hobbylm": "hobbylm", "anima-v1": "anima-v1", "anima": "anima-v1",
 }
-IMAGE_PRIORITY = ("pollinations", "flux-2-klein", "z-image-turbo", "flux-3-klein",
-                  "flux-schnell", "sd3-medium", "pimage", "flux-dev", "flux-2-dev", "kavel", "horde")
+IMAGE_PRIORITY = ("pollinations", "flux-2-klein", "kolors", "flux-krea", "qwen-img-fast",
+                  "z-image-turbo", "chroma-hd", "anima-v1", "flux-3-klein",
+                  "flux-schnell", "sd3-medium", "pimage", "flux-dev", "sd3-5-large",
+                  "qwen21", "qwen21-studio", "hobbylm", "flux-2-dev", "kavel", "horde")
 
 
 def _img_size(size):
@@ -1318,6 +1336,52 @@ GRADIO_SPACES = {
         "args": lambda p, w, h: [p, [], 0, True, 768, 768, 28, 3.5, False],
         "note": "FLUX.2-Dev(官方)",
     },
+    "sd3-5-large": {
+        "host": "stabilityai-stable-diffusion-3-5-large.hf.space", "ep": "infer",
+        "args": lambda p, w, h: [p, "", 0, True, 1024, 1024, 4.5, 28],
+        "note": "SD3.5-Large(官方,8B)",
+    },
+    # ---- 第三批：2026-12 全网实测匿名端点（社区 Space）----
+    "kolors": {
+        "host": "kwai-kolors-kolors.hf.space", "ep": "infer",
+        "args": lambda p, w, h: [p, None, 0.5, "", 0, True, 1024, 1024, 5.0, 25],
+        "note": "快手可图 Kolors",
+    },
+    "flux-krea": {
+        "host": "mcp-tools-flux-1-krea-dev.hf.space", "ep": "infer",
+        "args": lambda p, w, h: [p, 0, True, 768, 768, 4.5, 24],
+        "note": "FLUX.1-Krea-Dev",
+    },
+    "qwen-img-fast": {
+        "host": "mcp-tools-qwen-image-fast.hf.space", "ep": "generate_image",
+        "args": lambda p, w, h: [p, 0, True, "1:1", 1.0, 8],
+        "note": "Qwen-Image-Fast",
+    },
+    "qwen21": {
+        "host": "hugging-apps-qwen-image-2-1.hf.space", "ep": "generate",
+        "args": lambda p, w, h: [p, [], "", 1.0, 40, 0, 1024, "1:1"],
+        "note": "Qwen-Image-2.1",
+    },
+    "qwen21-studio": {
+        "host": "assembledchaos-qwen-image-2-1-studio.hf.space", "ep": "generate",
+        "args": lambda p, w, h: [p, "Create an image", None, "Square · 1:1", 40, 42, True],
+        "note": "Qwen-Image-2.1-Studio",
+    },
+    "chroma-hd": {
+        "host": "nikags-chroma1-hd.hf.space", "ep": "generate",
+        "args": lambda p, w, h: [p, "", 0, True, w, h, 4.5, 25],
+        "note": "Chroma-HD",
+    },
+    "hobbylm": {
+        "host": "rootxhacker-hobbylm-image-2.hf.space", "ep": "generate",
+        "args": lambda p, w, h: [p, 768, 25, 5.0, 0],
+        "note": "HobbyLM-Image-2",
+    },
+    "anima-v1": {
+        "host": "timdor-anima-v1-fast.hf.space", "ep": "generate",
+        "args": lambda p, w, h: [p, "", w, h, 25, 5.0, 0, 0, False],
+        "note": "Anima-v1-Fast",
+    },
 }
 
 
@@ -1331,7 +1395,8 @@ def _img_gradio_space(prompt, w, h, key):
     hd = {"User-Agent": "Mozilla/5.0", "Accept": "text/event-stream"}
     data = cfg["args"](prompt, w, h)
     last_err = ""
-    for attempt in range(3):
+    # ZeroGPU Space 冷启动常连续 2 次 SSE error，第 3~5 次才 complete，故多试几次
+    for attempt in range(5):
         try:
             r = requests.post(base + "/gradio_api/call/" + ep, json={"data": data},
                               timeout=(CONNECT_TIMEOUT, 45), headers=hd)
@@ -1376,6 +1441,9 @@ def _img_gradio_space(prompt, w, h, key):
                 last_err = err_text or "未返回图片路径"
                 time.sleep(2)
                 continue
+            # 部分 Space 返回的 url 带 /gr/ 前缀，需还原为 /gradio_api/file=
+            if "/gr/" in img_url and "/gradio_api/file=" not in img_url:
+                img_url = img_url.replace("/gr/", "/gradio_api/file=")
             # 防盗链：必须带 Referer + UA
             ir = requests.get(img_url, timeout=(CONNECT_TIMEOUT, 60),
                               headers={"Referer": base + "/", "User-Agent": "Mozilla/5.0"})
@@ -1417,6 +1485,42 @@ def _img_flux2_dev(p, w, h):
     return _img_gradio_space(p, w, h, "flux-2-dev")
 
 
+def _img_sd35_large(p, w, h):
+    return _img_gradio_space(p, w, h, "sd3-5-large")
+
+
+def _img_kolors(p, w, h):
+    return _img_gradio_space(p, w, h, "kolors")
+
+
+def _img_flux_krea(p, w, h):
+    return _img_gradio_space(p, w, h, "flux-krea")
+
+
+def _img_qwen_img_fast(p, w, h):
+    return _img_gradio_space(p, w, h, "qwen-img-fast")
+
+
+def _img_qwen21(p, w, h):
+    return _img_gradio_space(p, w, h, "qwen21")
+
+
+def _img_qwen21_studio(p, w, h):
+    return _img_gradio_space(p, w, h, "qwen21-studio")
+
+
+def _img_chroma_hd(p, w, h):
+    return _img_gradio_space(p, w, h, "chroma-hd")
+
+
+def _img_hobbylm(p, w, h):
+    return _img_gradio_space(p, w, h, "hobbylm")
+
+
+def _img_anima(p, w, h):
+    return _img_gradio_space(p, w, h, "anima-v1")
+
+
 def _img_kavel(prompt, w, h):
     """kavel.ai 匿名钱包：提交 → 轮询 → 下载 CDN 真图。"""
     anon = "fai-" + uuid.uuid4().hex[:16]
@@ -1449,13 +1553,15 @@ def _img_kavel(prompt, w, h):
     raise RuntimeError("kavel 超时")
 
 
-def _img_horde(prompt, w, h):
-    """AI Horde 匿名 key：提交 → 轮询 → 下载 WebP。匿名限 ≤580。"""
+def _img_horde(prompt, w, h, model=None):
+    """AI Horde 匿名 key：提交 → 轮询 → 下载。model 指定具体 worker 模型，None 则自动。
+    匿名限 ≤576；带 PNG/JPEG/WEBP magic 校验，防 worker 返回 92 字节假图。"""
     w, h = min(w, 576), min(h, 576)
     hd = {"apikey": "0000000000", "Client-Agent": "freeai-hub:1.0:image",
           "Content-Type": "application/json"}
+    models = [model] if model else []
     payload = {"prompt": prompt, "params": {"width": w, "height": h, "steps": 20, "n": 1},
-               "models": [], "nsfw": False}
+               "models": models, "nsfw": False}
     r = requests.post("https://aihorde.net/api/v2/generate/async", json=payload,
                       timeout=(CONNECT_TIMEOUT, 45), headers=hd)
     jid = (r.json() or {}).get("id")
@@ -1463,17 +1569,36 @@ def _img_horde(prompt, w, h):
         raise RuntimeError("horde 提交失败: " + r.text[:120])
     deadline = time.time() + IMG_UPLOAD_TIMEOUT
     while time.time() < deadline:
-        time.sleep(8)
+        time.sleep(6)
         st = requests.get("https://aihorde.net/api/v2/generate/status/" + jid,
                           timeout=(CONNECT_TIMEOUT, 30), headers=hd).json()
         for g in (st.get("generations") or []):
             url = g.get("img2img") or g.get("url")
-            if url:
+            if not url:
+                continue
+            try:
                 ir = requests.get(url, timeout=(CONNECT_TIMEOUT, 60),
                                   headers={"User-Agent": "Mozilla/5.0"})
-                if ir.status_code == 200 and len(ir.content) > 30000:
-                    return ir.content, "AI-Horde(SD/Flux)", True
-    raise RuntimeError("horde 超时/过载")
+            except Exception:
+                continue
+            raw = ir.content
+            if ir.status_code != 200 or len(raw) < 20000:
+                continue
+            # magic 校验：拒 92 字节噪声假图
+            magic = raw[:4]
+            if magic == b"\x89PNG" or magic[:3] == b"\xff\xd8\xff" or raw[8:12] == b"WEBP":
+                tag = "AI-Horde(" + (model or "auto") + ")"
+                return raw, tag, True
+    raise RuntimeError("horde 超时/过载" + ((" [" + model + "]") if model else ""))
+
+
+# AI Horde 精选匿名可用真模型（worker≥2、队列短、非成人向），作为独立模型别名
+HORD_IMAGE_MODELS = [
+    "Rev Animated", "Pony Realism", "Lyriel", "Counterfeit", "Anything v3",
+    "DreamLikeSampler", "ChilloutMix", "Realistic Vision", "Juggernaut XL",
+    "AlbedoBase XL", "Pony Diffusion XL", "Flat-2D Animerge", "Inkpunk Diffusion",
+    "Aranyel", "Midjourney PaintArt", "Dungeons and Diffusion", "AIO Pixel Art",
+]
 
 
 IMG_UPSTREAM_FNS = {
@@ -1486,9 +1611,54 @@ IMG_UPSTREAM_FNS = {
     "pimage": _img_pimage,
     "flux-dev": _img_flux_dev,
     "flux-2-dev": _img_flux2_dev,
+    "sd3-5-large": _img_sd35_large,
+    "kolors": _img_kolors,
+    "flux-krea": _img_flux_krea,
+    "qwen-img-fast": _img_qwen_img_fast,
+    "qwen21": _img_qwen21,
+    "qwen21-studio": _img_qwen21_studio,
+    "chroma-hd": _img_chroma_hd,
+    "hobbylm": _img_hobbylm,
+    "anima-v1": _img_anima,
     "kavel": _img_kavel,
     "horde": _img_horde,
 }
+
+# 上游 key → 展示名（用于前端实时显示"正在用哪个模型生成"）
+IMG_LABEL = {
+    "pollinations": "Pollinations (sana)", "flux-2-klein": "FLUX.2 Klein 4B",
+    "z-image-turbo": "通义 Z-Image Turbo", "flux-3-klein": "FLUX.3 Klein",
+    "flux-schnell": "FLUX.1 Schnell", "sd3-5-large": "SD3.5 Large (8B)",
+    "sd3-medium": "SD3 Medium", "pimage": "P-Image (MiniMax-H3)",
+    "flux-dev": "FLUX.1 Dev", "flux-2-dev": "FLUX.2 Dev",
+    "kavel": "Kavel (Replicate)", "horde": "AI Horde (社区)",
+    "kolors": "快手可图 Kolors", "flux-krea": "FLUX.1 Krea Dev",
+    "qwen-img-fast": "Qwen-Image Fast", "qwen21": "Qwen-Image 2.1",
+    "qwen21-studio": "Qwen-Image 2.1 Studio", "chroma-hd": "Chroma HD",
+    "hobbylm": "HobbyLM Image 2", "anima-v1": "Anima v1 Fast",
+    "veida": "Veida AI",
+}
+
+
+def _progress_path(task_id):
+    """任务进度文件（跨 gunicorn 多进程共享）。仅允许安全字符。"""
+    safe = re.sub(r"[^A-Za-z0-9_-]", "", str(task_id or ""))[:64]
+    if not safe:
+        return None
+    return os.path.join(IMG_CACHE_DIR, ".progress_" + safe + ".json")
+
+
+def _progress_save(task_id, status, current="", tried=None, note=""):
+    p = _progress_path(task_id)
+    if not p:
+        return
+    try:
+        obj = {"status": status, "current": current, "tried": tried or [],
+               "note": note, "ts": int(time.time() * 1000)}
+        with open(p, "w") as f:
+            json.dump(obj, f, ensure_ascii=False)
+    except Exception:
+        pass
 
 
 def _img_cache_save(raw):
@@ -1524,35 +1694,65 @@ def images_generations():
     fmt = str(body.get("response_format") or "url").lower()
 
     key = IMAGE_MODEL_MAP.get(model.lower(), "auto")
-    # 具体模型优先，失败后自动回退到其余全部上游兜底，避免爆 "all image upstreams failed"
-    chain = IMAGE_PRIORITY if key == "auto" else (key,) + tuple(u for u in IMAGE_PRIORITY if u != key)
+    task_id = str(body.get("task_id") or "").strip()
+    # fallback: 用户自选是否允许失败跳转模型。true=自动兜底(默认)；false=严格只用选中模型
+    fb_raw = body.get("fallback", True)
+    if isinstance(fb_raw, str):
+        fallback = fb_raw.lower() not in ("false", "0", "no", "off")
+    else:
+        fallback = bool(fb_raw)
+
+    if key == "auto":
+        chain = IMAGE_PRIORITY
+    elif key not in IMG_UPSTREAM_FNS:
+        # 未知模型名：回退到自动链
+        chain = IMAGE_PRIORITY
+    elif not fallback:
+        # 严格模式：绝不跳转，只用选中的那一个模型
+        chain = (key,)
+    else:
+        # 自动模式：选中模型优先，失败后回退到其余全部上游
+        chain = (key,) + tuple(u for u in IMAGE_PRIORITY if u != key)
+
     errors = []
+    tried_labels = []
     raw = None
     upstream_note = ""
+    upstream_key = ""
     for up in chain:
         fn = IMG_UPSTREAM_FNS.get(up)
         if not fn:
             continue
+        label = IMG_LABEL.get(up, up)
+        # 进度上报：正在尝试这个模型
+        _progress_save(task_id, "trying", label, tried_labels)
         t0 = time.time()
         try:
-            # 非 pollinations 的上游可能要几十秒，发个说明写进诊断
             raw, upstream_note, _ = fn(prompt, w, h)
+            upstream_key = up
             diag_add({"kind": "image", "model": model, "upstream": up,
                        "lat": round(time.time() - t0, 1), "size": f"{w}x{h}",
                        "bytes": len(raw), "result": "ok"})
             break
         except Exception as ex:
-            errors.append(f"{up}:{str(ex)[:80]}")
+            errors.append(f"{label}:{str(ex)[:70]}")
+            tried_labels.append(label + " ✗")
+            _progress_save(task_id, "trying", "", tried_labels)
             diag_add({"kind": "image", "model": model, "upstream": up,
                        "lat": round(time.time() - t0, 1), "result": "fail", "err": str(ex)[:80]})
             continue
     if raw is None:
-        return jsonify({"error": {"message": "all image upstreams failed",
-                                  "type": "upstream_error", "tried": errors}}), 502
+        _progress_save(task_id, "error", "", tried_labels, "全部失败")
+        msg = ("所选模型生成失败（严格模式，未跳转）。可开启自动跳转重试。"
+               if not fallback else "all image upstreams failed")
+        return jsonify({"error": {"message": msg, "type": "upstream_error",
+                                  "tried": errors, "fallback": fallback}}), 502
 
     name, mime = _img_cache_save(raw)
     base = request.host_url.rstrip("/")
     img_url = base + "/v1/images/" + name
+    final_label = IMG_LABEL.get(upstream_key, upstream_note)
+    _progress_save(task_id, "done", final_label, tried_labels, upstream_note)
     data = []
     for _ in range(n):
         item = {}
@@ -1562,7 +1762,22 @@ def images_generations():
             item["url"] = img_url
         data.append(item)
     return jsonify({"created": int(time.time()), "data": data,
-                    "hub_upstream": upstream_note})
+                    "hub_upstream": upstream_note, "hub_model": final_label,
+                    "fallback": fallback, "tried": tried_labels})
+
+
+@app.route("/v1/images/progress", methods=["GET"])
+def images_progress():
+    """查询生图进度：前端轮询显示"正在用哪个模型生成"。免鉴权读取。"""
+    task_id = request.args.get("task_id", "")
+    p = _progress_path(task_id)
+    if not p or not os.path.exists(p):
+        return jsonify({"status": "idle", "current": "", "tried": []})
+    try:
+        with open(p) as f:
+            return jsonify(json.load(f))
+    except Exception:
+        return jsonify({"status": "idle", "current": "", "tried": []})
 
 
 @app.route("/v1/images/<path:imgname>", methods=["GET"])
