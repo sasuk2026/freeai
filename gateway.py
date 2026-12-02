@@ -1252,12 +1252,17 @@ def _img_pollinations(prompt, w, h):
                 if magic[:3] == b"\xff\xd8\xff" or magic == b"\x89PNG" or r.content[8:12] == b"WEBP":
                     return r.content, "pollinations(sana)", False
                 last = "非图片响应:" + r.text[:40]
+            elif r.status_code in (401, 402, 403):
+                # 数据中心 IP 被风控，重试无意义——立即失败让上层换备用源
+                raise RuntimeError(f"pollinations HTTP {r.status_code} (IP受限)")
             else:
                 last = f"HTTP {r.status_code} / {len(r.content)}B"
+        except RuntimeError:
+            raise
         except Exception as e:
             last = str(e)[:60]
         if attempt < 4:
-            time.sleep(1.2 * (attempt + 1))
+            time.sleep(0.8 * (attempt + 1))
     raise RuntimeError("pollinations " + last)
 
 
