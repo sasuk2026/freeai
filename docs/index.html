@@ -288,11 +288,20 @@ footer{text-align:center;color:var(--dim);font-size:11.5px;margin-top:30px;line-
         <option value="flux-2-klein">flux-2-klein — FLUX.2 Klein 4B 官方，最快约8秒</option>
         <option value="flux-2-dev">flux-2-dev — FLUX.2 Dev 官方，高画质</option>
         <option value="flux-schnell">flux-schnell — FLUX.1-schnell 官方，极速画质好</option>
+        <option value="sd3-5-large">sd3-5-large — Stability 官方 SD3.5 Large，8B（ZeroGPU）</option>
         <option value="sd3-medium">sd3-medium — Stability 官方 SD3，画质好</option>
         <option value="p-image-oss">p-image-oss — MiniMax-H3，4MP 高清（约90秒）</option>
         <option value="flux-dev">flux-dev — FLUX.1-dev 官方，高画质（约1-3分钟）</option>
         <option value="kavel">kavel — replicate 真图（约60秒）</option>
         <option value="aihorde">aihorde — 社区 SD/Flux（慢）</option>
+        <option value="kolors">kolors — 快手可图，中文强（约11秒）</option>
+        <option value="flux-krea">flux-krea — FLUX.1 Krea Dev（约19秒）</option>
+        <option value="qwen-img-fast">qwen-img-fast — Qwen 极速 8 步（约14秒）</option>
+        <option value="chroma-hd">chroma-hd — Chroma HD 细腻（约37秒）</option>
+        <option value="anima-v1">anima-v1 — Anima Fast（约15秒）</option>
+        <option value="qwen21">qwen21 — Qwen-Image 2.1（约3分钟）</option>
+        <option value="qwen21-studio">qwen21-studio — Qwen 2.1 精绘（约3分钟）</option>
+        <option value="hobbylm">hobbylm — HobbyLM Image 2</option>
       </select>
       <select id="imgSize" title="尺寸" style="padding:7px 10px;border:1px solid rgba(140,160,200,.35);border-radius:8px;background:rgba(0,0,0,.18);color:var(--txt);font:13px inherit">
         <option value="512x512">512 × 512</option>
@@ -301,6 +310,13 @@ footer{text-align:center;color:var(--dim);font-size:11.5px;margin-top:30px;line-
         <option value="1536x1024">1536 × 1024</option>
       </select>
       <button class="ghost mini" onclick="imgGenerate()">✨ 生成图片</button>
+      <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer;opacity:.9" title="关闭后：只用选中的模型，失败也不换；开启后：失败会自动换其他模型继续尝试">
+        <input type="checkbox" id="imgFallback" checked style="cursor:pointer"> 失败自动换模型
+      </label>
+    </div>
+    <div id="imgNow" style="display:none;margin:8px 0;padding:9px 12px;border-radius:8px;background:rgba(120,180,255,.1);border:1px solid rgba(120,180,255,.25);font-size:13px">
+      <span id="imgNowText">准备中…</span>
+      <div id="imgTried" style="margin-top:5px;font-size:11px;opacity:.65;line-height:1.7"></div>
     </div>
     <textarea id="imgPrompt" spellcheck="false" placeholder="输入画面描述，例如：一只金毛犬在夕阳下的草地奔跑，写实摄影风格…" style="width:100%;min-height:64px;box-sizing:border-box;resize:vertical;padding:10px 12px;border:1px solid rgba(140,160,200,.35);border-radius:8px;background:rgba(0,0,0,.18);color:var(--txt);font:13px/1.6 inherit;outline:none"></textarea>
     <div id="imgResult" style="margin-top:10px;display:none"></div>
@@ -6628,31 +6644,71 @@ function imgApiBase(){
   // 去掉结尾 /v1，再拼回 /v1/images/generations，兼容根路径与 /v1 两种写法
   return b.replace(/\/v1$/, '') + '/v1/images/generations';
 }
+let imgPollTimer = null;
+function imgProgressApi(){
+  return baseVal().replace(/\/v1$/, '') + '/v1/images/progress';
+}
 async function imgGenerate(){
   const st = document.getElementById('imgStatus');
   const box = document.getElementById('imgResult');
+  const nowBox = document.getElementById('imgNow');
+  const nowText = document.getElementById('imgNowText');
+  const triedBox = document.getElementById('imgTried');
   const prompt = document.getElementById('imgPrompt').value.trim();
   if(!prompt){ toast('请先输入画面描述'); return; }
   const model = document.getElementById('imgModel').value;
   const size  = document.getElementById('imgSize').value;
-  st.textContent = '生成中…（高清模型可能需 30-90 秒）';
+  const fallback = document.getElementById('imgFallback').checked;
+  const selLabel = document.getElementById('imgModel').selectedOptions[0].text.split('—')[0].trim();
+  const taskId = 'img' + Date.now() + Math.random().toString(36).slice(2,8);
+
+  st.textContent = fallback ? '生成中…（失败会自动换模型）' : '生成中…（严格模式，不换模型）';
   box.style.display = 'none';
+  nowBox.style.display = 'block';
+  nowText.innerHTML = '⏳ 正在排队… <span style="opacity:.7">目标：'+selLabel+'</span>';
+  triedBox.textContent = '';
+
+  // 轮询后端进度：显示"当前正在用哪个模型"
+  if(imgPollTimer) clearInterval(imgPollTimer);
+  imgPollTimer = setInterval(async ()=>{
+    try{
+      const pr = await fetch(imgProgressApi()+'?task_id='+encodeURIComponent(taskId)).then(r=>r.json());
+      if(pr.current){
+        nowText.innerHTML = '🎨 正在生成：<b style="color:#7ec8ff">'+esc(pr.current)+'</b>';
+      }
+      if(pr.tried && pr.tried.length){
+        triedBox.textContent = '已尝试：' + pr.tried.join(' → ');
+      }
+    }catch(e){}
+  }, 1200);
+
   try{
     const r = await fetch(imgApiBase(), {
       method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({model:model, prompt:prompt, size:size, n:1})
+      body: JSON.stringify({model:model, prompt:prompt, size:size, n:1, task_id:taskId, fallback:fallback})
     });
     const j = await r.json();
-    if(!r.ok || j.error){ st.textContent = '⚠ 生成失败'; toast('生成失败：'+((j.error&&j.error.message)||r.status)); return; }
+    clearInterval(imgPollTimer); imgPollTimer=null;
+    if(!r.ok || j.error){
+      nowText.textContent = '❌ 生成失败';
+      st.textContent = '⚠ 生成失败';
+      toast('生成失败：'+((j.error&&j.error.message)||r.status)); return;
+    }
     const url = (j.data&&j.data[0]&&j.data[0].url) || '';
-    const note = j.hub_upstream || '';
-    st.textContent = '✅ 完成 · '+note;
+    const used = j.hub_model || j.hub_upstream || '';
+    const tried = (j.tried||[]);
+    nowText.innerHTML = '✅ 完成 · 由 <b style="color:#7ec8ff">'+esc(used)+'</b> 生成';
+    if(tried.length) triedBox.textContent = '尝试过程：' + tried.join(' → ') + ' → ✅'+used;
+    st.textContent = '✅ 完成';
     box.style.display = 'block';
     box.innerHTML = '<div style="padding:12px;border:1px solid rgba(120,220,170,.3);border-radius:10px;background:rgba(0,0,0,.15)">'
       + '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">'
       + (url ? '<a href="'+url+'" target="_blank" rel="noopener"><img src="'+url+'" style="max-width:100%;max-height:420px;border-radius:8px;display:block" alt="生成结果"></a>' : '<span>无图片 URL</span>')
-      + '</div><div style="margin-top:8px;font-size:12px;opacity:.7">上游：'+note+' · <a href="'+url+'" target="_blank" rel="noopener">打开原图</a></div></div>';
-  }catch(e){ st.textContent='⚠ 生成失败'; toast('请求失败：'+e.message); }
+      + '</div><div style="margin-top:8px;font-size:12px;opacity:.7">生成模型：<b>'+esc(used)+'</b> · <a href="'+url+'" target="_blank" rel="noopener">打开原图</a></div></div>';
+  }catch(e){
+    clearInterval(imgPollTimer); imgPollTimer=null;
+    nowText.textContent='❌ 请求失败'; st.textContent='⚠ 生成失败'; toast('请求失败：'+e.message);
+  }
 }
 
 // ---------- 复制 ----------
