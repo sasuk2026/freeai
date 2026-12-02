@@ -6690,10 +6690,28 @@ async function imgGenerate(){
     const j = await r.json();
     clearInterval(imgPollTimer); imgPollTimer=null;
     if(!r.ok || j.error){
+      const emsg = (j.error&&j.error.message)||'';
+      const cdm = emsg.match(/(\d+)\s*秒后重试/);
+      // 免费源额度冷却：自动倒计时后重试一次，别让用户看到失败
+      if(cdm && (window.__imgCdRetry||0) < 2){
+        const sec = Math.min(parseInt(cdm[1])+2, 60);
+        window.__imgCdRetry = (window.__imgCdRetry||0)+1;
+        let left = sec;
+        nowText.innerHTML = '⏳ 免费额度恢复中，<b style="color:#7ec8ff">'+left+'s</b> 后自动重试…';
+        st.textContent = '额度冷却，自动重试中';
+        const cdTimer = setInterval(()=>{
+          left--;
+          if(left<=0){ clearInterval(cdTimer); imgGenerate(true); }
+          else nowText.innerHTML = '⏳ 免费额度恢复中，<b style="color:#7ec8ff">'+left+'s</b> 后自动重试…';
+        },1000);
+        return;
+      }
+      window.__imgCdRetry = 0;
       nowText.textContent = '❌ 生成失败';
       st.textContent = '⚠ 生成失败';
-      toast('生成失败：'+((j.error&&j.error.message)||r.status)); return;
+      toast('生成失败：'+(emsg||r.status)); return;
     }
+    window.__imgCdRetry = 0;
     const url = (j.data&&j.data[0]&&j.data[0].url) || '';
     const used = j.hub_model || j.hub_upstream || '';
     const tried = (j.tried||[]);
