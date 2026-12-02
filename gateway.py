@@ -1256,13 +1256,15 @@ def _img_pollinations(prompt, w, h):
         except Exception:
             pass
 
-    # 若上次402标记的恢复时间还没到，先等到恢复（最多睡50秒，避免超过Render总超时）
+    # 冷却时间通过 error 响应告诉前端（前端负责等待重试），后端不做长 sleep——
+    # Render 单请求有超时上限，函数内睡45s会把连接拖死（100s超时）。
     cd_until = _read_cd()
     wait = cd_until - time.time()
-    if 0 < wait <= 52:
-        time.sleep(wait + 1)
+    if wait > 0:
+        # 还在冷却：直接快速失败，带上还需等待秒数，让前端据此延迟重试
+        raise RuntimeError(f"pollinations 冷却中，请 {int(wait)+1} 秒后重试 (cooldown)")
 
-    for attempt in range(3):
+    for attempt in range(2):
         seed = uuid.uuid4().int % 1000000
         url = ("https://image.pollinations.ai/prompt/" + q
                + f"?width={w}&height={h}&nologo=true&seed={seed}")
@@ -1282,11 +1284,7 @@ def _img_pollinations(prompt, w, h):
                     retry_after = 45
                 retry_after = max(8, min(retry_after, 50))
                 _write_cd(retry_after)
-                wait = retry_after + 1
-                if attempt < 2 and wait <= 52:
-                    time.sleep(wait)  # 等额度恢复后再试一次
-                    continue
-                raise RuntimeError(f"pollinations HTTP {r.status_code}，需等 {retry_after}s")
+                raise RuntimeError(f"pollinations HTTP {r.status_code}，请 {retry_after} 秒后重试 (cooldown)")
             else:
                 last = f"HTTP {r.status_code} / {len(r.content)}B"
         except RuntimeError:
