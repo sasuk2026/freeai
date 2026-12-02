@@ -1786,6 +1786,8 @@ def diag_img():
         "poll-image": ("GET", "https://image.pollinations.ai/prompt/" + q + "?width=512&height=512&nologo=true", None),
         "poll-gen": ("GET", "https://gen.pollinations.ai/image/" + q + "?width=512&height=512", None),
         "poll-gen-tongyi": ("GET", "https://gen.pollinations.ai/image/" + q + "?width=512&height=512&model=tongyi-mai/z-image-turbo", None),
+        "poll-image-ref": ("GET", "https://image.pollinations.ai/prompt/" + q + "?width=512&height=512&nologo=true&referrer=https://pollinations.ai", None),
+        "poll-image-referer-hdr": ("GET", "https://image.pollinations.ai/prompt/" + q + "?width=512&height=512&nologo=true", "__REFERER__"),
         "kavel": ("POST", "https://www.kavel.ai/api/ai/generate", {"provider":"kie","mediaType":"image","model":"kavel-image-v1","scene":"text-to-image","prompt":"a red cat","options":{"aspect_ratio":"1:1"}}),
         "flux-schnell-submit": ("POST", "https://black-forest-labs-flux-1-schnell.hf.space/gradio_api/call/infer", {"data":["a cat",0,True,512,512,4]}),
         "kolors-submit": ("POST", "https://kwai-kolors-kolors.hf.space/gradio_api/call/infer", {"data":["a cat",None,0.5,"",0,True,1024,1024,5.0,25]}),
@@ -1794,6 +1796,9 @@ def diag_img():
     for name, (meth, url, body) in tests.items():
         try:
             hd = {"User-Agent":"Mozilla/5.0"}
+            if body == "__REFERER__":
+                hd["Referer"] = "https://pollinations.ai/"
+                body = None
             if body is not None:
                 hd["Content-Type"] = "application/json"
                 hd["x-anon-id"] = "fai-" + uuid.uuid4().hex[:16]
