@@ -6698,7 +6698,12 @@ async function imgGenerate(){
     const used = j.hub_model || j.hub_upstream || '';
     const tried = (j.tried||[]);
     nowText.innerHTML = '✅ 完成 · 由 <b style="color:#7ec8ff">'+esc(used)+'</b> 生成';
-    if(tried.length) triedBox.textContent = '尝试过程：' + tried.join(' → ') + ' → ✅'+used;
+    // 成功后不摊开整串失败红叉吓人，折叠成一句；用户点一下才展开详情
+    if(tried.length){
+      const det = tried.join(' → ');
+      triedBox.innerHTML = '<span style="cursor:pointer;color:#7ec8ff" onclick="this.nextSibling.style.display=this.nextSibling.style.display==\'none\'?\'inline\':\'none\'">↻ 已自动切换 '+tried.length+' 次后成功（点看详情）</span>'
+        + '<span style="display:none;opacity:.6"> · '+esc(det)+'</span>';
+    }
     st.textContent = '✅ 完成';
     box.style.display = 'block';
     box.innerHTML = '<div style="padding:12px;border:1px solid rgba(120,220,170,.3);border-radius:10px;background:rgba(0,0,0,.15)">'
