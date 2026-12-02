@@ -1785,14 +1785,24 @@ def images_generations():
                        "bytes": len(raw), "result": "ok"})
             break
         except Exception as ex:
-            errors.append(f"{label}:{str(ex)[:70]}")
+            estr = str(ex)
+            errors.append(f"{label}:{estr[:70]}")
             tried_labels.append(label + " ✗")
             _progress_save(task_id, "trying", "", tried_labels)
             diag_add({"kind": "image", "model": model, "upstream": up,
-                       "lat": round(time.time() - t0, 1), "result": "fail", "err": str(ex)[:80]})
+                       "lat": round(time.time() - t0, 1), "result": "fail", "err": estr[:80]})
+            # 免费源额度冷却：不再空跳其余慢源(kavel 66s/HF Space)，直接告诉前端等N秒重试
+            if "cooldown" in estr:
+                break
             continue
     if raw is None:
         _progress_save(task_id, "error", "", tried_labels, "全部失败")
+        # 若失败原因含冷却提示，原样透传给前端做倒计时重试
+        cd_msg = next((e for e in errors if "cooldown" in e), "")
+        if cd_msg:
+            clean = cd_msg.split(":", 1)[-1].strip()
+            return jsonify({"error": {"message": clean, "type": "cooldown",
+                                      "tried": errors, "fallback": fallback}}), 429
         msg = ("所选模型生成失败（严格模式，未跳转）。可开启自动跳转重试。"
                if not fallback else "all image upstreams failed")
         return jsonify({"error": {"message": msg, "type": "upstream_error",
