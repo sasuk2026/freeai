@@ -1395,15 +1395,20 @@ def _img_gradio_space(prompt, w, h, key):
     hd = {"User-Agent": "Mozilla/5.0", "Accept": "text/event-stream"}
     data = cfg["args"](prompt, w, h)
     last_err = ""
-    # ZeroGPU Space 冷启动常连续 2 次 SSE error，第 3~5 次才 complete，故多试几次
+    # 配额/鉴权类错误是按出口 IP、按天计的，重试再多次也不会成功——必须秒级跳过，
+    # 否则每个坏模型干等 5×13s，直接拖垮整个自动链（"一大堆模型生成失败"的元凶）。
+    HARD_FAIL = ("quota", "runs limit", "authenticate", "exceeded", "zeroGPU".lower(),
+                 "you have exceeded", "rate limit", "too many requests")
+    # 冷启动 error(data:null) 最多给 2 次机会（第 3 次常能成），其余硬错误立即失败
     for attempt in range(5):
+        hard_fail = False
         try:
             r = requests.post(base + "/gradio_api/call/" + ep, json={"data": data},
                               timeout=(CONNECT_TIMEOUT, 45), headers=hd)
             eid = (r.json() or {}).get("event_id")
             if not eid:
                 last_err = "无event_id:" + r.text[:80]
-                time.sleep(2)
+                time.sleep(1)
                 continue
             img_url = None
             err_text = ""
@@ -1420,6 +1425,8 @@ def _img_gradio_space(prompt, w, h, key):
                     if "event: error" in low:
                         merr = re.search(r'"error"\s*:\s*"([^"]{0,160})', block)
                         err_text = merr.group(1) if merr else block[:120]
+                        if any(k in err_text.lower() for k in HARD_FAIL):
+                            hard_fail = True
                         continue
                     # 优先直接取完整 url 字段（Gradio 官方格式），其次取 path 自行拼接
                     mu = re.search(r'"url"\s*:\s*"([^"]+gradio_api/file=[^"]+)"', block)
@@ -1439,7 +1446,11 @@ def _img_gradio_space(prompt, w, h, key):
                     img_url = p if p.startswith("http") else base + "/gradio_api/file=" + p.lstrip("/")
             if not img_url:
                 last_err = err_text or "未返回图片路径"
-                time.sleep(2)
+                if hard_fail:
+                    raise RuntimeError(key + " " + err_text[:90])  # 配额耗尽，秒退不重试
+                if attempt >= 1:
+                    raise RuntimeError(key + " " + last_err[:90])  # 冷启动2次仍失败，放弃
+                time.sleep(1)
                 continue
             # 部分 Space 返回的 url 带 /gr/ 前缀，需还原为 /gradio_api/file=
             if "/gr/" in img_url and "/gradio_api/file=" not in img_url:
