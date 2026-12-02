@@ -1778,6 +1778,36 @@ def images_generations():
                     "fallback": fallback, "tried": tried_labels})
 
 
+@app.route("/diag_img", methods=["GET"])
+def diag_img():
+    """临时诊断：从本服务出口直打各生图端点，返回真实状态码/字节数/响应片段。"""
+    q = urllib.parse.quote("a red cat")
+    tests = {
+        "poll-image": ("GET", "https://image.pollinations.ai/prompt/" + q + "?width=512&height=512&nologo=true", None),
+        "poll-gen": ("GET", "https://gen.pollinations.ai/image/" + q + "?width=512&height=512", None),
+        "poll-gen-tongyi": ("GET", "https://gen.pollinations.ai/image/" + q + "?width=512&height=512&model=tongyi-mai/z-image-turbo", None),
+        "kavel": ("POST", "https://www.kavel.ai/api/ai/generate", {"provider":"kie","mediaType":"image","model":"kavel-image-v1","scene":"text-to-image","prompt":"a red cat","options":{"aspect_ratio":"1:1"}}),
+        "flux-schnell-submit": ("POST", "https://black-forest-labs-flux-1-schnell.hf.space/gradio_api/call/infer", {"data":["a cat",0,True,512,512,4]}),
+        "kolors-submit": ("POST", "https://kwai-kolors-kolors.hf.space/gradio_api/call/infer", {"data":["a cat",None,0.5,"",0,True,1024,1024,5.0,25]}),
+    }
+    out = {}
+    for name, (meth, url, body) in tests.items():
+        try:
+            hd = {"User-Agent":"Mozilla/5.0"}
+            if body is not None:
+                hd["Content-Type"] = "application/json"
+                hd["x-anon-id"] = "fai-" + uuid.uuid4().hex[:16]
+                r = requests.post(url, json=body, timeout=(CONNECT_TIMEOUT, 30), headers=hd)
+            else:
+                r = requests.get(url, timeout=(CONNECT_TIMEOUT, 30), headers=hd)
+            out[name] = {"http": r.status_code, "size": len(r.content),
+                         "type": r.headers.get("Content-Type",""),
+                         "head": r.text[:160] if "text" in r.headers.get("Content-Type","") or "json" in r.headers.get("Content-Type","") else r.content[:16].hex()}
+        except Exception as e:
+            out[name] = {"err": str(e)[:100]}
+    return jsonify(out)
+
+
 @app.route("/v1/images/progress", methods=["GET"])
 def images_progress():
     """查询生图进度：前端轮询显示"正在用哪个模型生成"。免鉴权读取。"""
