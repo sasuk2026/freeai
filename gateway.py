@@ -1244,12 +1244,12 @@ def _img_pollinations(prompt, w, h):
         url = ("https://image.pollinations.ai/prompt/" + q
                + f"?width={w}&height={h}&nologo=true&seed={seed}")
         try:
-            r = requests.get(url, timeout=(CONNECT_TIMEOUT, 45),
+            r = requests.get(url, timeout=(CONNECT_TIMEOUT, 25),
                              headers={"User-Agent": "Mozilla/5.0", "Referer": "https://pollinations.ai/"})
             if r.status_code == 200 and len(r.content) >= 3000:
                 # 确认是真图片字节（JPEG/PNG/WEBP magic），拒 JSON 错误体
                 magic = r.content[:4]
-                if magic == b"\xff\xd8\xff" or magic[:4] == b"\x89PNG" or r.content[8:12] == b"WEBP":
+                if magic[:3] == b"\xff\xd8\xff" or magic == b"\x89PNG" or r.content[8:12] == b"WEBP":
                     return r.content, "pollinations(sana)", False
                 last = "非图片响应:" + r.text[:40]
             else:
