@@ -1234,27 +1234,30 @@ def _img_size(size):
 
 
 def _img_pollinations(prompt, w, h):
-    """URL 直出，秒回。双端点：image.pollinations.ai 主，gen.pollinations.ai 备。
-    503/402 多为瞬时限流，切端点+短退避重试。返回图片字节。"""
+    """URL 直出，秒回。image.pollinations.ai 是唯一稳定匿名端点（gen 已强制要 key，弃用）。
+    数据中心 IP 偶发 401/503 限流，换 seed + 退避重试。返回图片字节。"""
     q = urllib.parse.quote(prompt)
-    seed = uuid.uuid4().int % 100000
-    urls = [
-        ("image.pollinations.ai/prompt/" + q + f"?width={w}&height={h}&nologo=true&seed={seed}", "pollinations(sana)"),
-        ("gen.pollinations.ai/image/" + q + f"?width={w}&height={h}&seed={seed}", "pollinations(gen)"),
-    ]
     last = ""
-    for attempt in range(4):
-        url, tag = urls[attempt % 2]
+    # 只用 image 端点；每次换 seed 绕开缓存/限流，5 次重试覆盖瞬时风控
+    for attempt in range(5):
+        seed = uuid.uuid4().int % 1000000
+        url = ("https://image.pollinations.ai/prompt/" + q
+               + f"?width={w}&height={h}&nologo=true&seed={seed}")
         try:
-            r = requests.get("https://" + url, timeout=(CONNECT_TIMEOUT, 45),
-                             headers={"User-Agent": "Mozilla/5.0"})
+            r = requests.get(url, timeout=(CONNECT_TIMEOUT, 45),
+                             headers={"User-Agent": "Mozilla/5.0", "Referer": "https://pollinations.ai/"})
             if r.status_code == 200 and len(r.content) >= 3000:
-                return r.content, tag, False
-            last = f"HTTP {r.status_code} / {len(r.content)}B"
+                # 确认是真图片字节（JPEG/PNG/WEBP magic），拒 JSON 错误体
+                magic = r.content[:4]
+                if magic == b"\xff\xd8\xff" or magic[:4] == b"\x89PNG" or r.content[8:12] == b"WEBP":
+                    return r.content, "pollinations(sana)", False
+                last = "非图片响应:" + r.text[:40]
+            else:
+                last = f"HTTP {r.status_code} / {len(r.content)}B"
         except Exception as e:
             last = str(e)[:60]
-        if attempt < 3:
-            time.sleep(1.5 * (attempt + 1))
+        if attempt < 4:
+            time.sleep(1.2 * (attempt + 1))
     raise RuntimeError("pollinations " + last)
 
 
@@ -1720,11 +1723,11 @@ def images_generations():
         # 严格模式：绝不跳转，只用选中的那一个模型
         chain = (key,)
     else:
-        # 自动模式：选中模型优先，失败后先直奔稳定兜底(pollinations秒回/kavel真图)，
-        # 再试其余备选。避免前面排队一堆配额耗尽的 HF Space 导致"一大堆失败"。
-        stable = ("pollinations", "kavel")
-        rest = tuple(u for u in IMAGE_PRIORITY if u != key and u not in stable)
-        chain = (key,) + tuple(u for u in stable if u != key) + rest
+        # 自动模式：选中模型优先，失败后直奔稳定兜底 pollinations（内部充分重试），
+        # 再补 kavel 真图。今天 HF Space 匿名配额普遍耗尽，其余模型留名单供手动选，
+        # 但自动链不再逐个空试，避免"一大堆失败"和整体超时。
+        fallback_stable = ("pollinations", "kavel")
+        chain = (key,) + tuple(u for u in fallback_stable if u != key)
 
     errors = []
     tried_labels = []
@@ -1776,41 +1779,6 @@ def images_generations():
     return jsonify({"created": int(time.time()), "data": data,
                     "hub_upstream": upstream_note, "hub_model": final_label,
                     "fallback": fallback, "tried": tried_labels})
-
-
-@app.route("/diag_img", methods=["GET"])
-def diag_img():
-    """临时诊断：从本服务出口直打各生图端点，返回真实状态码/字节数/响应片段。"""
-    q = urllib.parse.quote("a red cat")
-    tests = {
-        "poll-image": ("GET", "https://image.pollinations.ai/prompt/" + q + "?width=512&height=512&nologo=true", None),
-        "poll-gen": ("GET", "https://gen.pollinations.ai/image/" + q + "?width=512&height=512", None),
-        "poll-gen-tongyi": ("GET", "https://gen.pollinations.ai/image/" + q + "?width=512&height=512&model=tongyi-mai/z-image-turbo", None),
-        "poll-image-ref": ("GET", "https://image.pollinations.ai/prompt/" + q + "?width=512&height=512&nologo=true&referrer=https://pollinations.ai", None),
-        "poll-image-referer-hdr": ("GET", "https://image.pollinations.ai/prompt/" + q + "?width=512&height=512&nologo=true", "__REFERER__"),
-        "kavel": ("POST", "https://www.kavel.ai/api/ai/generate", {"provider":"kie","mediaType":"image","model":"kavel-image-v1","scene":"text-to-image","prompt":"a red cat","options":{"aspect_ratio":"1:1"}}),
-        "flux-schnell-submit": ("POST", "https://black-forest-labs-flux-1-schnell.hf.space/gradio_api/call/infer", {"data":["a cat",0,True,512,512,4]}),
-        "kolors-submit": ("POST", "https://kwai-kolors-kolors.hf.space/gradio_api/call/infer", {"data":["a cat",None,0.5,"",0,True,1024,1024,5.0,25]}),
-    }
-    out = {}
-    for name, (meth, url, body) in tests.items():
-        try:
-            hd = {"User-Agent":"Mozilla/5.0"}
-            if body == "__REFERER__":
-                hd["Referer"] = "https://pollinations.ai/"
-                body = None
-            if body is not None:
-                hd["Content-Type"] = "application/json"
-                hd["x-anon-id"] = "fai-" + uuid.uuid4().hex[:16]
-                r = requests.post(url, json=body, timeout=(CONNECT_TIMEOUT, 30), headers=hd)
-            else:
-                r = requests.get(url, timeout=(CONNECT_TIMEOUT, 30), headers=hd)
-            out[name] = {"http": r.status_code, "size": len(r.content),
-                         "type": r.headers.get("Content-Type",""),
-                         "head": r.text[:160] if "text" in r.headers.get("Content-Type","") or "json" in r.headers.get("Content-Type","") else r.content[:16].hex()}
-        except Exception as e:
-            out[name] = {"err": str(e)[:100]}
-    return jsonify(out)
 
 
 @app.route("/v1/images/progress", methods=["GET"])
